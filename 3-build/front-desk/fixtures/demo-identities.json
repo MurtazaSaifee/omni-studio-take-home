@@ -1,0 +1,10 @@
+{
+  "_note": "Demo-only identities, not part of Appendix B. Loaded in development and test only. norole-a has no role, for the missing-role denial check.",
+  "users": [
+    {
+      "id": "norole-a",
+      "tenant": "A",
+      "locations": ["A1"]
+    }
+  ]
+}

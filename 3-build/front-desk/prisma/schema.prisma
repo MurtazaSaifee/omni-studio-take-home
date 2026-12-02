@@ -1,0 +1,116 @@
+// The CLI (migrate, reset) uses the owner connection. The running app passes
+// DATABASE_URL (app_user) to PrismaClient in src/kernel/db.ts.
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("MIGRATION_DATABASE_URL")
+}
+
+enum RequestStatus {
+  pending
+  approved
+  rejected
+}
+
+enum TimeStatus {
+  resolved
+  ambiguous
+  nonexistent
+}
+
+enum NotificationKind {
+  approval_needed
+  status_update
+}
+
+enum NotificationStatus {
+  pending
+  delivered
+  failed
+  superseded
+}
+
+// Reference data: no RLS, read-only for app_user.
+
+model Tenant {
+  id   String @id
+  name String
+
+  @@map("tenants")
+}
+
+model Location {
+  id       String @id
+  tenantId String @map("tenant_id")
+  zone     String
+
+  @@map("locations")
+}
+
+model User {
+  id          String   @id
+  tenantId    String   @map("tenant_id")
+  role        String?
+  locationIds String[] @map("location_ids")
+
+  @@map("users")
+}
+
+// Tenant data: RLS on tenant_id (see migration 0002_tenant_isolation).
+
+model TenantCounter {
+  tenantId    String @id @map("tenant_id")
+  lastRequest Int    @map("last_request")
+
+  @@map("tenant_counters")
+}
+
+model Request {
+  id          String        @id
+  tenantId    String        @map("tenant_id")
+  locationId  String        @map("location_id")
+  requesterId String        @map("requester_id")
+  status      RequestStatus @default(pending)
+  localTime   String        @map("local_time")
+  zone        String
+  offset      String?       @map("utc_offset")
+  utc         DateTime?     @db.Timestamptz(3)
+  timeStatus  TimeStatus    @map("time_status")
+  decidedBy   String?       @map("decided_by")
+  decidedAt   DateTime?     @map("decided_at") @db.Timestamptz(3)
+  createdAt   DateTime      @default(now()) @map("created_at") @db.Timestamptz(3)
+
+  @@index([tenantId, locationId])
+  @@map("requests")
+}
+
+model Notification {
+  id          String             @id @default(uuid())
+  tenantId    String             @map("tenant_id")
+  key         String
+  kind        NotificationKind
+  recipientId String             @map("recipient_id")
+  requestId   String             @map("request_id")
+  locationId  String             @map("location_id")
+  message     String
+  status      NotificationStatus @default(pending)
+  reason      String?
+  attempts    Int                @default(0)
+  createdAt   DateTime           @default(now()) @map("created_at") @db.Timestamptz(3)
+  updatedAt   DateTime           @updatedAt @map("updated_at") @db.Timestamptz(3)
+
+  @@unique([tenantId, key])
+  @@index([tenantId, requestId])
+  @@map("notifications")
+}
+
+model NotificationDestination {
+  userId   String  @id @map("user_id")
+  tenantId String  @map("tenant_id")
+  enabled  Boolean @default(true)
+
+  @@map("notification_destinations")
+}
