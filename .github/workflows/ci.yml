@@ -1,0 +1,65 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: 3-build/front-desk
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_PASSWORD: postgres_ci_only
+          POSTGRES_DB: postgres
+        ports:
+          - 54330:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d postgres"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 30
+    env:
+      # Throwaway values for the CI-only database above. Not secrets.
+      NODE_ENV: test
+      DATABASE_URL: postgresql://app_user:app_local_only@127.0.0.1:54330/frontdesk_ci
+      MIGRATION_DATABASE_URL: postgresql://postgres:postgres_ci_only@127.0.0.1:54330/frontdesk_ci
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Create the restricted app_user role
+        env:
+          PGPASSWORD: postgres_ci_only
+        run: psql -v ON_ERROR_STOP=1 -h 127.0.0.1 -p 54330 -U postgres -d postgres -f docker/initdb/01-app-role.sql
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: 3-build/front-desk/package-lock.json
+
+      - run: npm ci
+      - run: npx prisma generate
+      - run: npm run db:prepare
+      - run: npm run typecheck
+      - run: npm test
+
+  merge-gate:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Check the branch changed only its own paths
+        run: 3-build/front-desk/scripts/check-ownership.sh "$GITHUB_HEAD_REF" origin/main
