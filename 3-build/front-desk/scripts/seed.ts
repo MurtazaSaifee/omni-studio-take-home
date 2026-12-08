@@ -56,10 +56,11 @@ function isZone(zone: string) {
   }
 }
 
-// Refuse a seed that would break the tenant boundary, before anything is written.
+// Refuse a seed that would break the tenant boundary or the venue's time zone, before anything is written.
 export function validateSeed(seed: SeedFile) {
   const tenants = new Set(seed.tenants.map((t) => t.id));
   const locationTenant = new Map(seed.locations.map((l) => [l.id, l.tenant]));
+  const locationZone = new Map(seed.locations.map((l) => [l.id, l.zone]));
   for (const l of seed.locations) {
     if (!tenants.has(l.tenant)) throw new Error(`seed: location ${l.id} has unknown tenant ${l.tenant}`);
     if (!isZone(l.zone)) throw new Error(`seed: location ${l.id} has unknown zone ${l.zone}`);
@@ -75,6 +76,10 @@ export function validateSeed(seed: SeedFile) {
   for (const r of seed.requests) {
     if (locationTenant.get(r.location) !== r.tenant) {
       throw new Error(`seed: request ${r.id} is at location ${r.location} outside tenant ${r.tenant}`);
+    }
+    const zone = locationZone.get(r.location);
+    if (r.zone !== zone) {
+      throw new Error(`seed: request ${r.id} says zone ${r.zone} but location ${r.location} is in ${zone}`);
     }
   }
 }
@@ -94,9 +99,29 @@ function classifySeedTime(localTime: string, zone: string, offset: string | null
   return { timeStatus: 'resolved' as const, utc: new Date(earlier.epochMilliseconds), offset: earlier.offset };
 }
 
+// Request rows for the loader. The venue register's zone always wins: the local time is classified
+// with the location's zone and that zone is stored. The request's own zone is never used.
+export function requestRows(seed: SeedFile) {
+  const locationZone = new Map(seed.locations.map((l) => [l.id, l.zone]));
+  return seed.requests.map((r) => {
+    const zone = locationZone.get(r.location);
+    if (!zone) throw new Error(`seed: request ${r.id} is at unknown location ${r.location}`);
+    return {
+      id: r.id,
+      tenantId: r.tenant,
+      locationId: r.location,
+      requesterId: r.requester,
+      status: r.status,
+      localTime: r.local_time,
+      zone,
+      ...classifySeedTime(r.local_time, zone, r.offset),
+    };
+  });
+}
+
 // Owner connection only: truncates every table, then loads the seed in one transaction.
-export async function reseed(db: PrismaClient, opts: { includeDemo: boolean }) {
-  const seed = readSeed(opts);
+// Tests may pass a seed; otherwise the checked-in seed file is read.
+export async function reseed(db: PrismaClient, opts: { includeDemo: boolean }, seed: SeedFile = readSeed(opts)) {
   validateSeed(seed);
   const roleOf = (role: string | undefined) => (role === 'staff' || role === 'manager' ? role : null);
   const lastRequest = new Map(seed.tenants.map((t) => [t.id, 100]));
@@ -116,18 +141,7 @@ export async function reseed(db: PrismaClient, opts: { includeDemo: boolean }) {
     db.notificationDestination.createMany({
       data: seed.users.map((u) => ({ userId: u.id, tenantId: u.tenant, enabled: u.notification_enabled !== false })),
     }),
-    db.request.createMany({
-      data: seed.requests.map((r) => ({
-        id: r.id,
-        tenantId: r.tenant,
-        locationId: r.location,
-        requesterId: r.requester,
-        status: r.status,
-        localTime: r.local_time,
-        zone: r.zone,
-        ...classifySeedTime(r.local_time, r.zone, r.offset),
-      })),
-    }),
+    db.request.createMany({ data: requestRows(seed) }),
     db.tenantCounter.createMany({
       data: [...lastRequest].map(([tenantId, last]) => ({ tenantId, lastRequest: last })),
     }),
