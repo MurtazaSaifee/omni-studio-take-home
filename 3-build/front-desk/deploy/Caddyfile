@@ -1,6 +1,11 @@
-# Public HTTPS address for the front desk. PUBLIC_HOST is the server's sslip.io name,
-# for example 203-0-113-10.sslip.io. Caddy's automatic HTTPS gets the certificate and
-# redirects plain HTTP to HTTPS. The app listens on 127.0.0.1:3000 only.
-{$PUBLIC_HOST} {
+# The host's nginx (not ours) terminates HTTPS for 54-146-122-43.sslip.io with its own
+# certificate and forwards plain HTTP to port 8080 in this container, keeping the Host header.
+# So Caddy only listens on :8080, with automatic HTTPS off, and proxies to the app on
+# 127.0.0.1:3000. Serving HTTPS from Caddy itself would need nginx to forward 443 to the container.
+{
+	auto_https off
+}
+
+http://:8080 {
 	reverse_proxy 127.0.0.1:3000
 }
