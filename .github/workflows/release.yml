@@ -62,7 +62,7 @@ jobs:
     env:
       SHA: ${{ needs.gate.outputs.sha }}
       SSH_USER: murtaza
-      SSH_HOST: 54-146-122-43.sslip.io
+      SSH_HOST: 54.146.122.43
       SSH_PORT: '22'
       PUBLIC_URL: http://54-146-122-43.sslip.io
     steps:
