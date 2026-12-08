@@ -1,8 +1,8 @@
 // WP-08: clarifying an unresolved local time, against fakes of policy, time and notifications.
-import { afterEach, beforeEach, expect, test } from 'vitest';
+import { afterEach, beforeEach, expect, test, vi } from 'vitest';
 import type { DecideResult, RequestDto } from '../contracts/requests';
 import { ownerDb, resetDb } from '../kernel/testing';
-import { denyAll, requestsApp } from './fakes';
+import { denyAll, recordingNotifications, requestsApp } from './fakes';
 
 let close: (() => Promise<void>) | undefined;
 afterEach(async () => {
@@ -85,4 +85,110 @@ test('clarify is 404 from another tenant and passes a policy denial through', as
   expect((await denied.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' })).statusCode).toBe(403);
   expect((await ownerDb.request.findUniqueOrThrow({ where: { id: 'A-101' } })).timeStatus).toBe('ambiguous');
   expect(denied.clock.calls).toEqual([]);
+});
+
+// F1: a clarified time alerts the managers. Enqueue runs in the clarify transaction; delivery after it commits.
+test('clarify enqueues one clarified event in its transaction, then delivers those ids after commit', async () => {
+  const seen: { inTx?: string | null; committed?: string | null } = {};
+  const notes = recordingNotifications({
+    async onEnqueue(tx) {
+      seen.inTx = (await tx.request.findUniqueOrThrow({ where: { id: 'A-101' } })).timeStatus;
+      seen.committed = (await ownerDb.request.findUniqueOrThrow({ where: { id: 'A-101' } })).timeStatus;
+    },
+    async onDeliver() {
+      expect((await ownerDb.request.findUniqueOrThrow({ where: { id: 'A-101' } })).timeStatus).toBe('resolved');
+    },
+  });
+  const t = await setup({ notes });
+
+  const res = await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' });
+
+  expect(res.statusCode).toBe(200);
+  expect(notes.calls.map((c) => c.method)).toEqual(['enqueueForEvent', 'deliverPending']);
+  const [enqueue] = notes.enqueues();
+  expect(enqueue?.method === 'enqueueForEvent' && enqueue.event).toEqual({
+    type: 'clarified',
+    tenantId: 'A',
+    requestId: 'A-101',
+    locationId: 'A2',
+    requesterId: 'staff-a',
+    localTime: '2026-11-01 01:30',
+    zone: 'America/New_York',
+    status: 'pending',
+  });
+  expect(notes.deliveries()).toEqual([{ method: 'deliverPending', tenantId: 'A', ids: ['fake-n-1'] }]);
+  // The enqueue saw the new time inside the transaction, before anything was committed.
+  expect(seen).toEqual({ inTx: 'resolved', committed: 'ambiguous' });
+});
+
+test('if the enqueue fails, the time is not saved and nothing is delivered', async () => {
+  const notes = recordingNotifications({
+    async onEnqueue() {
+      throw new Error('enqueue failed');
+    },
+  });
+  const t = await setup({ notes });
+
+  const res = await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' });
+
+  expect(res.statusCode).toBe(500);
+  const stored = await ownerDb.request.findUniqueOrThrow({ where: { id: 'A-101' } });
+  expect(stored).toMatchObject({ timeStatus: 'ambiguous', offset: null, utc: null, status: 'pending' });
+  expect(notes.deliveries()).toEqual([]);
+});
+
+test('a failed delivery does not change the clarify response or the saved time', async () => {
+  const notes = recordingNotifications({
+    async onDeliver() {
+      throw new Error('delivery failed');
+    },
+  });
+  const t = await setup({ notes });
+
+  const res = await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' });
+
+  expect(res.statusCode).toBe(200);
+  expect(res.json<RequestDto>()).toMatchObject({ time_status: 'resolved', offset: '-04:00' });
+  expect((await ownerDb.request.findUniqueOrThrow({ where: { id: 'A-101' } })).timeStatus).toBe('resolved');
+});
+
+test('a refused clarify enqueues and delivers nothing', async () => {
+  const t = await setup();
+  expect((await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' })).statusCode).toBe(200);
+  t.notes.calls.length = 0;
+
+  expect((await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-05:00' })).statusCode).toBe(409);
+  expect((await t.post('/requests/A-101/clarify', 'manager-b', { offset: '-05:00' })).statusCode).toBe(404);
+  expect((await t.post('/requests/A-101/clarify', 'staff-a', { offset: 'EST' })).statusCode).toBe(400);
+  expect(t.notes.calls).toEqual([]);
+  await close?.();
+
+  const denied = await setup({ policy: denyAll });
+  expect((await denied.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' })).statusCode).toBe(403);
+  expect(denied.notes.calls).toEqual([]);
+});
+
+test('two clarifies that both pass the status check: the guarded update lets only one enqueue', async () => {
+  let t!: Awaited<ReturnType<typeof setup>>;
+  let second: ReturnType<typeof t.post> | undefined;
+  const notes = recordingNotifications({
+    async onEnqueue() {
+      if (second) return;
+      // The first clarify holds the row lock here. Start the second and let it read the still-ambiguous
+      // committed row, pass the status check, and block on its update.
+      second = t.post('/requests/A-101/clarify', 'manager-a2', { offset: '-04:00' });
+      await vi.waitFor(() => expect(t.clock.calls).toHaveLength(2));
+      await new Promise((resolve) => setTimeout(resolve, 200));
+    },
+  });
+  t = await setup({ notes });
+
+  const first = await t.post('/requests/A-101/clarify', 'staff-a', { offset: '-04:00' });
+  const other = await second!;
+
+  expect(first.statusCode).toBe(200);
+  expect(other.statusCode).toBe(409);
+  expect(other.json()).toMatchObject({ error: 'not_clarifiable' });
+  expect(notes.enqueues()).toHaveLength(1);
+  expect(notes.deliveries()).toHaveLength(1);
 });
