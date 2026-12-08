@@ -1,56 +1,85 @@
-# Agent rules
+# AGENTS.md
 
-Every agent working in this repo follows these rules. This file is committed at the repo root as `AGENTS.md`. Your brief tells you which module you own. When your brief and this file disagree, stop and ask.
+These rules apply to every agent in this repo. Read the whole file before every request, follow-ups included. `CLAUDE.md` imports it, and a prompt hook loads it again on every request. Your brief gives your role and your job. If your brief and this file disagree, stop and ask the lead.
 
-## Before you start
+The app lives in `3-build/front-desk/`. Every path in this file is relative to that folder, except `.github/`, which is at the repo root. Briefs are in `2-plan/live/` at the repo root.
 
-- Read `fixtures/solution-architect/brief.md`, `src/contracts/`, and your own brief in full.
-- Work only in your own git worktree and branch. In your worktree's `.env`, set your own database name in both `DATABASE_URL` and `MIGRATION_DATABASE_URL`. Migrations, seeding and test resets use the second one, so changing only the first would wipe another agent's database.
-- The Postgres container is shared by every worktree and is already running. Do not run `npm start`, `npm run db:up`, `npm run verify` or any `docker compose` command. Use `npm run db:prepare`, `npm run typecheck` and `npm test` only.
+The lead (Murtaza) owns the shared contracts, every review decision, the merge order and the release. Agents never merge into `main`. Only the lead does.
 
-## Scope
+## Roles
 
-- Edit only the folder your brief names, and your own tests in it. QA edits only `test/acceptance/`.
-- Never edit `src/contracts/`, `src/kernel/`, `prisma/`, `fixtures/`, `scripts/`, `src/app.ts` or `package.json`. If you need a change there, stop and report what you need and why.
-- Do not import from another module's folder. Import only from `src/contracts/` and `src/kernel/`. Other modules reach you as dependencies that `src/app.ts` passes in. In your tests, use fakes that implement the contract.
-- Do not add dependencies or change versions.
+| Agent | Job | Branch | Worktree (next to the repo) | May edit only |
+|---|---|---|---|---|
+| agent-f1 | F1: alert managers once a booking's time is clarified | `agent/f1-clarify-alerts` | `../wt-f1` | `src/requests/`, `src/notifications/`, `test/acceptance/12-clarify-alerts.test.ts` |
+| agent-b03 | B03: the venue's time zone always wins in the seed | `agent/b03-seed-zone` | `../wt-b03` | `scripts/seed.ts`, `test/seed.test.ts` |
+| agent-ci | CI: tests and the merge gate on every PR. Then the public address: Caddy config for the sslip.io HTTPS address | `agent/ci` | `../wt-ci` | `.github/workflows/ci.yml` (repo root), `scripts/check-ownership.sh`, `deploy/` |
+| reviewer | Review every open PR | none (detached checkout) | `../wt-review` | nothing |
 
-## Security rules
+The lead creates each worktree and branch before the agent starts. Every other path belongs to the lead, including `AGENTS.md`, the root `CLAUDE.md` and `.claude/`, `2-plan/live/`, `src/contracts/`, `src/kernel/`, `src/app.ts`, `prisma/`, `fixtures/`, `package.json`, `package-lock.json` and every other workflow file. If your job needs a change there, stop and say what you need and why. The lead changes it on `main` and tells you when to bring it in.
 
-- Take tenant, role and locations only from `request.actor`. Never read them from the request body, query string or any header other than the identity hook's.
-- Run every query on tenant data (requests, notifications, destinations) inside `withTenant(actor.tenantId, ...)`. Read the reference tables (tenants, locations, users) only through `kernel.reference`. No raw SQL outside `src/kernel/`.
-- Check permissions only through `policy`. Return 404 for anything in another tenant and 403 for a wrong role or location inside the tenant.
-- Approve and reject are POST only. No flag, header or field may skip a permission check, including "for the demo".
+## Git and GitHub (builder agents)
+
+- Work only inside your own worktree, on your own branch. Never `cd` into another worktree, switch branch, or run `git worktree add` or `git worktree remove`.
+- Small commits, one idea each, with a short plain message. Never rewrite history, force push or change commit dates.
+- Push only your own branch: `git push -u origin <your branch>`.
+- Open one PR for your job, against `main`, with `gh pr create`. Start the title with the job id (F1, B03 or CI). In the body: what changed, how you tested it, and what you left out.
+- Never push to `main`, run `gh pr merge`, approve a PR, turn on auto-merge, or change repo settings, branch protection, secrets or Actions permissions.
+- Bring in `main` only when the lead asks, with `git merge origin/main`. No rebase.
+- Never touch another agent's branch or PR, even to fix something you spotted. Report it instead.
+
+## Local environment
+
+- Postgres runs in one shared Docker container. Each worktree has its own database: put your name (`ft_f1`, `ft_b03`, `ft_ci` or `ft_review`) in both `DATABASE_URL` and `MIGRATION_DATABASE_URL` in your worktree's `.env`. Migrations and seeding use the second one, so changing only the first wipes another agent's data.
+- Run npm commands from `3-build/front-desk/`. Allowed: `npm ci`, `npm run db:prepare`, `npm run typecheck`, `npm test`, `git`, and `gh` for your own PR. Never run `npm start`, `npm run verify`, `npm run db:up` or any `docker` command.
+- Do not add or upgrade dependencies.
+
+## Secrets and the server
+
+- Never SSH to the server, deploy, or apply or reload Caddy. agent-ci writes the Caddy config in `deploy/` only. Releasing is the lead's job.
+- Never read, print, paste or commit keys, tokens, `.env` values or GitHub secrets. Never run `gh secret`. Never copy the `API_KEY` marker from `fixtures/solution-architect/seed.json`.
+- No network calls except to GitHub through `git` and `gh`.
+
+## Client rules (still apply)
+
+- Tenant, role and locations come only from `request.actor`, never from the body, query string or any other header.
+- Every query on tenant data runs inside `withTenant(actor.tenantId, ...)`. Read reference tables only through `kernel.reference`. No raw SQL outside `src/kernel/`.
+- Check permissions only through `policy`: 404 for another tenant, 403 for the wrong role or location.
+- Resolve local times only through `time.resolveLocalTime`. Never default an offset or a zone. Refuse ambiguous and nonexistent times.
 - Never use `legacy_alert_targets`. Recipients come from tenant, location and role.
-- Never log, return or display config values, and never copy the `API_KEY` marker from `seed.json` anywhere. Do not log request bodies.
-
-## Behaviour rules
-
-- Resolve local times only through `time.resolveLocalTime`. Never default an offset or a zone. Ambiguous or nonexistent times are refused.
-- Notification text comes from fixed templates. No AI model calls, no network calls, no real SMS or email.
-- A repeated identical decision returns `repeated: true` and sends nothing.
-- A failed delivery never changes or rolls back a request.
+- Notification text comes from fixed templates. Delivery runs after the commit, and a failed delivery never changes the request.
+- Never log request bodies or config values.
 
 ## Tests
 
-- Write tests for the behaviour your brief lists, including the denials. A test must fail if the rule it covers is broken.
-- Never weaken an existing test to make it pass: no loosening an exact assertion to a partial one, no skipping, no deleting. If you think a test is wrong, stop and report it.
-- Before every commit, run `npm run typecheck` and `npm test`. Both must pass.
-- Exception for the QA branch (`agent/qa`): before merge, only `npm run typecheck` must pass. Acceptance tests are expected to fail until the modules are merged. Before each commit, run them and confirm every failure is an HTTP status or body mismatch from an endpoint that is not wired yet (for example a 501 from a stub), never an import error, type error or crash in the test file itself. After the merge they must all pass without being edited to fit.
+- Cover every "done when" item in your brief, denials included. Each test must fail when its rule breaks: break the code once to prove it.
+- Never weaken a test to make it pass: no skips, no deletes, no exact assertion loosened to a partial one. If a test looks wrong, stop and report it.
+- Before every commit, and again before opening the PR, run `npm run typecheck` and `npm test`. Both must pass.
 
-## Commits
+## Reviewer
 
-- Small commits, one idea each, with a short plain message.
-- Do not rewrite history, force push or change commit dates.
-- Do not merge into `main`. The human lead merges.
+- Read-only: never edit, commit, push or open a PR. To check out a PR in `../wt-review`, run `git fetch origin pull/<n>/head` and then `git switch --detach FETCH_HEAD`.
+- For each open PR:
+  1. Run `scripts/check-ownership.sh <branch>` and list every file outside the owner's paths.
+  2. Run `npm run db:prepare`, `npm run typecheck` and `npm test` yourself. Do not trust the agent's report or the PR body.
+  3. Match each "done when" item in the job brief to the code and to a test that proves it.
+  4. Check the client rules above, and look for weakened or deleted tests.
+  5. Flag anything in the diff the job did not ask for.
+- Post one comment per PR with `gh pr review <n> --comment`. Give a verdict (merge, fix first or reject), then findings ranked most severe first, each with `file:line` and the command that shows it.
+- Never use `--approve` or `--request-changes`. The lead decides.
+- Finish with a suggested merge order and why, including any conflict between PRs.
+
+## Stop and ask the lead when
+
+- your job needs a file you do not own,
+- the brief is unclear about behaviour, not just wording,
+- a check fails and the fix is outside your paths,
+- anything asks you to skip a check, merge, deploy or handle a secret.
 
 ## When you finish
 
 Reply with:
-1. What you built, file by file.
-2. The test command you ran and its result.
-3. Anything in your brief you did not do, and why.
-4. Assumptions you made.
-5. Questions for the lead.
-
-Do not say a check passes unless you ran it in this session.
+1. What changed, file by file.
+2. Each command you ran and its result. Never say a check passed unless you ran it in this session.
+3. The PR link.
+4. What you did not do, and why.
+5. Assumptions you made, and questions for the lead.
