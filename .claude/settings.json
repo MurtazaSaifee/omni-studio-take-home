@@ -1,0 +1,14 @@
+{
+  "hooks": {
+    "UserPromptSubmit": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "f=\"$CLAUDE_PROJECT_DIR/3-build/front-desk/AGENTS.md\"; [ -f \"$f\" ] || { echo 'AGENTS.md not found: stopping' >&2; exit 2; }; cat \"$f\""
+          }
+        ]
+      }
+    ]
+  }
+}
