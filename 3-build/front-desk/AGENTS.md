@@ -12,7 +12,7 @@ The lead (Murtaza) owns the shared contracts, every review decision, the merge o
 |---|---|---|---|---|
 | agent-f1 | F1: alert managers once a booking's time is clarified | `agent/f1-clarify-alerts` | `../wt-f1` | `src/requests/`, `src/notifications/`, `test/acceptance/12-clarify-alerts.test.ts` |
 | agent-b03 | B03: the venue's time zone always wins in the seed | `agent/b03-seed-zone` | `../wt-b03` | `scripts/seed.ts`, `test/seed.test.ts` |
-| agent-ci | CI: tests and the merge gate on every PR. Then the public address: Caddy config for the sslip.io HTTPS address | `agent/ci` | `../wt-ci` | `.github/workflows/ci.yml` (repo root), `scripts/check-ownership.sh`, `deploy/` |
+| agent-ci | CI: tests and the merge gate on every PR. Then the public address and the release workflow | `agent/ci` | `../wt-ci` | `.github/workflows/ci.yml` and `.github/workflows/release.yml` (repo root), `scripts/check-ownership.sh`, `deploy/` |
 | reviewer | Review every open PR | none (detached checkout) | `../wt-review` | nothing |
 
 The lead creates each worktree and branch before the agent starts. Every other path belongs to the lead, including `AGENTS.md`, the root `CLAUDE.md` and `.claude/`, `2-plan/live/`, `src/contracts/`, `src/kernel/`, `src/app.ts`, `prisma/`, `fixtures/`, `package.json`, `package-lock.json` and every other workflow file. If your job needs a change there, stop and say what you need and why. The lead changes it on `main` and tells you when to bring it in.
