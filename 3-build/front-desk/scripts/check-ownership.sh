@@ -14,7 +14,7 @@ case "$branch" in
   agent/b03-seed-zone)
     owned="^${app}/(scripts/seed\.ts|test/seed\.test\.ts)$" ;;
   agent/ci)
-    owned="^(\.github/workflows/ci\.yml$|${app}/scripts/check-ownership\.sh$|${app}/deploy/)" ;;
+    owned="^(\.github/workflows/(ci|release)\.yml$|${app}/scripts/check-ownership\.sh$|${app}/deploy/)" ;;
   *)
     echo "FAIL: no ownership rule for branch '$branch'." >&2
     echo "Only agent/f1-clarify-alerts, agent/b03-seed-zone and agent/ci may open PRs (see AGENTS.md)." >&2

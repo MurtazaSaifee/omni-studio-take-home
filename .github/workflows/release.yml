@@ -1,0 +1,106 @@
+name: Release
+
+# Run by hand: Actions > Release > Run workflow. Releases one reviewed commit on main to the server.
+on:
+  workflow_dispatch:
+    inputs:
+      sha:
+        description: Commit to release (full or short sha). Empty means the head of main.
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+  checks: read
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+jobs:
+  gate:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.resolve.outputs.sha }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      - name: Resolve the full sha and require it to be on main
+        id: resolve
+        env:
+          INPUT_SHA: ${{ inputs.sha }}
+        run: |
+          if [ -z "$INPUT_SHA" ]; then
+            ref=origin/main
+          elif [[ "$INPUT_SHA" =~ ^[0-9a-f]{7,40}$ ]]; then
+            ref="$INPUT_SHA"
+          else
+            echo "::error::sha must be 7 to 40 lowercase hex characters"; exit 1
+          fi
+          sha=$(git rev-parse --verify --quiet "$ref^{commit}") || { echo "::error::cannot find commit $ref"; exit 1; }
+          git merge-base --is-ancestor "$sha" origin/main || { echo "::error::$sha is not on main"; exit 1; }
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          echo "releasing $sha"
+
+      - name: Require a successful test check on that exact sha
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SHA: ${{ steps.resolve.outputs.sha }}
+        run: |
+          conclusion=$(gh api "repos/$GITHUB_REPOSITORY/commits/$SHA/check-runs?check_name=test" \
+            --jq '[.check_runs[] | select(.name == "test")] | sort_by(.started_at) | last | .conclusion // "missing"')
+          if [ "$conclusion" != success ]; then
+            echo "::error::the latest test check on $SHA is '$conclusion', not success"; exit 1
+          fi
+          echo "test check on $SHA: success"
+
+  deploy:
+    needs: gate
+    runs-on: ubuntu-latest
+    env:
+      SHA: ${{ needs.gate.outputs.sha }}
+      SSH_USER: murtaza
+      SSH_HOST: 54-146-122-43.sslip.io
+      SSH_PORT: '22'
+      PUBLIC_URL: http://54-146-122-43.sslip.io
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          ref: ${{ needs.gate.outputs.sha }}
+
+      - name: Set up the SSH key and pinned host key
+        env:
+          RELEASE_SSH_KEY: ${{ secrets.RELEASE_SSH_KEY }}
+          RELEASE_KNOWN_HOSTS: ${{ secrets.RELEASE_KNOWN_HOSTS }}
+        run: |
+          [ -n "$RELEASE_SSH_KEY" ] && [ -n "$RELEASE_KNOWN_HOSTS" ] \
+            || { echo "::error::RELEASE_SSH_KEY and RELEASE_KNOWN_HOSTS secrets are required"; exit 1; }
+          install -d -m 700 ~/.ssh
+          (umask 077; printf '%s\n' "$RELEASE_SSH_KEY" > ~/.ssh/release_key)
+          chmod 600 ~/.ssh/release_key
+          printf '%s\n' "$RELEASE_KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Stream the archive and run release.sh on the server
+        run: |
+          ssh_opts=(-i ~/.ssh/release_key -o IdentitiesOnly=yes -o BatchMode=yes
+            -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$HOME/.ssh/known_hosts" -p "$SSH_PORT")
+          target="$SSH_USER@$SSH_HOST"
+          # Remote commands start in the server user's home, so paths are relative to it.
+          ssh "${ssh_opts[@]}" "$target" \
+            'mkdir -p murtaza-test && cat > murtaza-test/release.sh && chmod 700 murtaza-test/release.sh' \
+            < 3-build/front-desk/deploy/release.sh
+          # SHA was checked as 40 hex characters by the gate, so expanding it here is safe.
+          # shellcheck disable=SC2029
+          git archive --format=tar "$SHA" | ssh "${ssh_opts[@]}" "$target" "murtaza-test/release.sh $SHA"
+
+      - name: Smoke test through the public address
+        run: |
+          curl -fsS -o /dev/null --retry 10 --retry-delay 3 --retry-all-errors --max-time 10 \
+            -H 'x-test-user: staff-a' "$PUBLIC_URL/requests"
+          echo "public smoke test passed for $SHA"
+
+      - name: Remove the SSH key
+        if: always()
+        run: rm -f ~/.ssh/release_key
