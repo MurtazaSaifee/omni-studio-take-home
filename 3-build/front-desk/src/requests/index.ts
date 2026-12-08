@@ -133,13 +133,14 @@ const requests: FastifyPluginAsync<RequestsDeps> = async (app, { policy, time, n
   app.post<WithId>('/requests/:id/approve', decide('approved'));
   app.post<WithId>('/requests/:id/reject', decide('rejected'));
 
-  // Resolves a stored ambiguous or nonexistent time with an offset the client chose. Enqueues nothing.
+  // Resolves a stored ambiguous or nonexistent time with an offset the client chose. Saving the time and
+  // enqueuing the clarified alerts for the location's managers happen in one transaction; delivery runs after it.
   app.post<WithId>('/requests/:id/clarify', async (req) => {
     const body = ClarifyBody.parse(req.body);
     const actor = req.actor;
     const id = req.params.id;
 
-    const row = await withTenant(actor.tenantId, async (tx) => {
+    const { row, ids } = await withTenant(actor.tenantId, async (tx) => {
       const row = await tx.request.findUnique({ where: { id } });
       if (!row) throw new AppError(404, 'not_found', 'request not found');
       policy.assertCanClarify(actor, row);
@@ -152,9 +153,13 @@ const requests: FastifyPluginAsync<RequestsDeps> = async (app, { policy, time, n
         data: { utc: new Date(resolved.utc), offset: resolved.offset, timeStatus: 'resolved' },
       });
       if (changed.count === 0) throw notClarifiable();
-      return tx.request.findUniqueOrThrow({ where: { id } });
+
+      const updated = await tx.request.findUniqueOrThrow({ where: { id } });
+      const ids = await notifications.enqueueForEvent(tx, toEvent('clarified', updated));
+      return { row: updated, ids };
     });
 
+    await deliver(req, actor.tenantId, ids);
     return toDto(row);
   });
 };

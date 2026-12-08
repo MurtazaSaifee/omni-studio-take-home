@@ -7,7 +7,7 @@ import { approvalNeededMessage, statusUpdateMessage } from './templates';
 // WP-09. Runs inside the caller's transaction; every write goes through tx.
 // Recipients come only from tenant, location and role (managers) or the requester.
 export async function enqueueForEvent(tx: Tx, event: RequestEvent): Promise<string[]> {
-  const rows = event.type === 'created' ? await approvalRows(tx, event) : await statusRows(tx, event);
+  const rows = await rowsFor(tx, event);
   if (rows.length === 0) return [];
   // skipDuplicates (ON CONFLICT DO NOTHING) keeps a repeated event from inserting twice
   // without raising a unique-key error, which would abort the caller's transaction.
@@ -20,6 +20,18 @@ export async function enqueueForEvent(tx: Tx, event: RequestEvent): Promise<stri
 }
 
 type Row = Prisma.NotificationCreateManyInput;
+
+// created and clarified both mean the request can now be decided, so both alert the managers.
+// The event type is the key segment, so a clarified alert never collides with a created one.
+function rowsFor(tx: Tx, event: RequestEvent): Promise<Row[]> {
+  switch (event.type) {
+    case 'created':
+    case 'clarified':
+      return approvalRows(tx, event);
+    case 'decided':
+      return statusRows(tx, event);
+  }
+}
 
 function row(event: RequestEvent, eventKey: string, recipientId: string, kind: Row['kind'], message: string): Row {
   return {
@@ -39,7 +51,7 @@ async function approvalRows(tx: Tx, event: RequestEvent): Promise<Row[]> {
   // Through tx: the caller already holds a pool connection, so a second one can deadlock the pool.
   const managers = await reference.managersFor(event.tenantId, event.locationId, tx);
   const message = approvalNeededMessage(event);
-  return managers.map((m) => row(event, 'created', m.id, 'approval_needed', message));
+  return managers.map((m) => row(event, event.type, m.id, 'approval_needed', message));
 }
 
 async function statusRows(tx: Tx, event: RequestEvent): Promise<Row[]> {
