@@ -13,7 +13,8 @@ export type NotificationStatus = 'pending' | 'delivered' | 'failed' | 'supersede
 
 // Everything the notifications module needs about a request, so it never reads the requests table.
 export interface RequestEvent {
-  type: 'created' | 'decided';
+  // clarified: an allowed actor fixed an ambiguous local time; the request is still pending.
+  type: 'created' | 'clarified' | 'decided';
   tenantId: string;
   requestId: string;
   locationId: string;
