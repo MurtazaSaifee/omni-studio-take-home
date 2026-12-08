@@ -1,0 +1,6 @@
+# Public HTTPS address for the front desk. PUBLIC_HOST is the server's sslip.io name,
+# for example 203-0-113-10.sslip.io. Caddy's automatic HTTPS gets the certificate and
+# redirects plain HTTP to HTTPS. The app listens on 127.0.0.1:3000 only.
+{$PUBLIC_HOST} {
+	reverse_proxy 127.0.0.1:3000
+}
