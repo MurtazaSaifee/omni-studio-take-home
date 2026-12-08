@@ -1,8 +1,12 @@
-# Public address (Caddy)
+# Public address: nginx → Caddy → app
 
-`Caddyfile` serves `https://$PUBLIC_HOST` and proxies to the app on `127.0.0.1:3000`. Caddy gets the certificate itself and redirects HTTP to HTTPS, so ports 80 and 443 must be open.
+`http(s)://54-146-122-43.sslip.io` → host nginx (not ours; it holds the HTTPS certificate) → port 8080 in the container → Caddy (`Caddyfile`, HTTP only) → app on `127.0.0.1:3000`. HTTPS from Caddy itself would need nginx to forward 443 to the container.
 
-1. Turn the posted server IP into its sslip.io name: `203.0.113.10` becomes `203-0-113-10.sslip.io`.
-2. Copy `Caddyfile` to `/etc/caddy/Caddyfile`. Run `sudo systemctl edit caddy` and add `[Service]` then `Environment=PUBLIC_HOST=203-0-113-10.sslip.io`.
-3. Validate: `sudo PUBLIC_HOST=203-0-113-10.sslip.io caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`.
-4. Apply: first time `sudo systemctl daemon-reload && sudo systemctl restart caddy`; after later edits `sudo systemctl reload caddy`. Then open `https://203-0-113-10.sslip.io`.
+There is no systemd or sudo in the container, so `murtaza-test.sh` stands in for the `murtaza-test` service. Caddy is `~/.local/bin/caddy` (override with `CADDY_BIN`; npm with `NPM_BIN`).
+
+1. One-time folders: `mkdir -p ~/murtaza-test/caddy ~/murtaza-test/run ~/murtaza-test/logs`.
+2. Copy the files: `scp deploy/Caddyfile <server>:murtaza-test/caddy/Caddyfile` and `scp deploy/murtaza-test.sh <server>:murtaza-test/`, then `chmod +x ~/murtaza-test/murtaza-test.sh`.
+3. App (optional): check out the repo at `~/murtaza-test/app`, so the app is at `~/murtaza-test/app/3-build/front-desk`. Put its env as `KEY=value` lines in `~/murtaza-test/app.env` (never printed or committed).
+4. Validate: `~/.local/bin/caddy validate --config ~/murtaza-test/caddy/Caddyfile --adapter caddyfile`.
+5. Run: `~/murtaza-test/murtaza-test.sh start|stop|restart|status`. `start` leaves running processes alone. Logs are in `~/murtaza-test/logs/`.
+6. Check: `curl -I http://127.0.0.1:8080/` in the container, then the public address.
