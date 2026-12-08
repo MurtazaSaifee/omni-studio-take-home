@@ -18,7 +18,7 @@ async function setup(opts: Parameters<typeof requestsApp>[0] = {}) {
   return t;
 }
 
-test('clarify A-101 with -04:00 stores the instant, enqueues nothing, and approve then succeeds', async () => {
+test('clarify A-101 with -04:00 stores the instant, enqueues one clarified event, and approve then succeeds', async () => {
   const t = await setup();
 
   const res = await t.post('/requests/A-101/clarify', 'manager-a2', { offset: '-04:00' });
@@ -37,7 +37,7 @@ test('clarify A-101 with -04:00 stores the instant, enqueues nothing, and approv
   expect(stored.utc?.toISOString()).toBe('2026-11-01T05:30:00.000Z');
   expect(stored.offset).toBe('-04:00');
   expect(stored.timeStatus).toBe('resolved');
-  expect(t.notes.calls).toEqual([]);
+  expect(t.notes.calls.map((c) => (c.method === 'enqueueForEvent' ? [c.method, c.event.type, c.event.requestId] : [c.method, c.tenantId]))).toEqual([['enqueueForEvent', 'clarified', 'A-101'], ['deliverPending', 'A']]);
 
   const approve = await t.post('/requests/A-101/approve', 'manager-a2');
   expect(approve.statusCode).toBe(200);
