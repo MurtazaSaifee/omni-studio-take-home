@@ -146,3 +146,50 @@ test('many creates in parallel transactions all succeed (no pool deadlock)', asy
   expect(results.filter((r) => r.status === 'rejected')).toEqual([]);
   expect(await allRows()).toHaveLength(ids.length);
 }, 60_000);
+
+const clarified = (over: Partial<RequestEvent> = {}): RequestEvent => created({ type: 'clarified', ...over });
+
+test('clarified at A2 makes exactly one approval_needed row, for manager-a2, with its own key', async () => {
+  const ids = await enqueue(clarified());
+  const rows = await allRows();
+  expect(rows).toHaveLength(1);
+  expect(ids).toEqual([rows[0]!.id]);
+  expect(rows[0]).toMatchObject({
+    tenantId: 'A',
+    kind: 'approval_needed',
+    recipientId: 'manager-a2',
+    requestId: 'A-200',
+    locationId: 'A2',
+    status: 'pending',
+    attempts: 0,
+    reason: null,
+    key: 'A-200:clarified:manager-a2',
+    message: 'Booking change A-200 at A2 for 2026-12-05 19:30 (America/New_York) needs your approval.',
+  });
+});
+
+test('clarified goes only to the managers of that tenant and location', async () => {
+  await enqueue(clarified({ requestId: 'A-201', locationId: 'A1', zone: 'Asia/Kolkata' }));
+  await enqueue(clarified({ requestId: 'A-203', locationId: 'A3' }));
+  const rows = await allRows();
+  expect(rows.map((r) => [r.requestId, r.kind, r.recipientId]).sort()).toEqual([
+    ['A-201', 'approval_needed', 'manager-a1'],
+    ['A-203', 'approval_needed', 'manager-a3'],
+  ]);
+});
+
+test('the same clarified event enqueued twice makes one row per recipient', async () => {
+  expect(await enqueue(clarified())).toHaveLength(1);
+  expect(await enqueue(clarified())).toEqual([]);
+  expect(await allRows()).toHaveLength(1);
+});
+
+test('decided supersedes an undelivered clarified alert', async () => {
+  await enqueue(clarified());
+  await enqueue(decided('approved'));
+  const rows = await allRows();
+  expect(rows.map((r) => [r.kind, r.recipientId, r.status])).toEqual([
+    ['approval_needed', 'manager-a2', 'superseded'],
+    ['status_update', 'staff-a', 'pending'],
+  ]);
+});
